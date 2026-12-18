@@ -1,6 +1,6 @@
 # agent-correction-latency
 
-I change my mind halfway through an agent run. How long until the agent actually hears it, and how long until the code changes?
+I change my mind halfway through an agent run. How long until the agent includes it in a request, and how long until the code changes?
 
 This is the small coding agent I used to find out, traced with Sentry Agent Tracing. It's a Python loop on the Anthropic SDK, pointed at Qwen3.5-9B served by llama.cpp's `/v1/messages` endpoint on my CPU. It edits one file in a tiny fixture repo, runs pytest in a WASI sandbox, and a harness sends a correction ("Change of plan: sort in descending order") partway through.
 
@@ -25,11 +25,19 @@ get_wasi.py       fetches the WASI runtime (below)
 results/          runs-24.csv and runs-24.md, plus the local export and raw llama.cpp responses for all 24 runs
 ```
 
-`results/runs-24.csv` has one row per run, 25 columns, full trace IDs and Sentry's cost estimate. Each `results/traces/*.json` is what the Sentry SDK sent for that run (same span IDs as in Sentry), and the matching `.responses.jsonl` holds llama.cpp's raw replies.
+`results/runs-24.csv` has one row per run, 25 columns, full trace IDs and Sentry's cost estimate. Each JSON file in `results/traces/` contains the spans I captured in the SDK's `before_send_span` hook, along with local run metadata and the model's raw replies. I checked the span IDs, operations, parent links and token counts against Sentry. The matching `.responses.jsonl` holds llama.cpp's raw replies one per line.
+
+The quickest check needs no model, no DSN and no third-party packages:
+
+```sh
+python -X utf8 check_trace.py results/traces/pair-20261218-02-v1.json --publishable
+```
+
+It should print `publishable=yes` and `OK`.
 
 ## Setup
 
-Windows x64 and Python 3.11. The runs used sentry-sdk 3.1.0 and anthropic 2.20.0.
+Windows x64, Python 3.11, and Git Bash for the shell snippets. The model server runs in its own terminal. The runs used sentry-sdk 3.1.0 and anthropic 2.20.0.
 
 ```sh
 python -m pip install -r requirements.txt
@@ -42,7 +50,7 @@ python get_wasi.py
 - `runtime/` is the `wasmtime==51.0.0` win_amd64 wheel from PyPI, unpacked rather than installed
 - `libs/` is pytest 8.4.2 and its pure-Python deps, loaded inside the guest
 
-Both downloads are checked against sha256. I ran it into a clean folder and the three trees hash to the same values the formal plan pinned, so this is the sandbox the 24 runs were judged in. `isolated.py` hard-codes the Windows Wasmtime DLL path and hands the worker only `SystemRoot`; on Linux or macOS you'd swap the wheel and the `DLL` constant.
+The two archives are checked against sha256; the pytest packages are pinned by version. I ran it into a clean folder and the three trees hash to the same values the formal plan pinned, so this is the sandbox the 24 runs were judged in. `isolated.py` hard-codes the Windows Wasmtime DLL path and hands the worker only `SystemRoot` and `PROCESSOR_ARCHITECTURE`; on Linux or macOS you'd swap the wheel and the `DLL` constant.
 
 ## Run it
 
@@ -62,12 +70,29 @@ SENTRY_DSN=... SENTRY_ORG=your-org-slug \
   --fixture sort-order --variant v2 --trigger chat --trigger-delay 0.05 --slow 0 --out out/run1.json
 ```
 
-Without `SENTRY_DSN` the spans still land in the `--out` file. The formal batch was `pairs.py plan`, then `run_formal.sh`; see the docstrings.
+Without `SENTRY_DSN` the spans still land in the `--out` file.
+
+## The formal batch
+
+With `llama-server` running as above in another terminal:
+
+```sh
+export SENTRY_DSN=... SENTRY_ORG=your-org-slug
+python -X utf8 pairs.py plan plans/formal --model Qwen3.5-9B --seed 20261218   --server-dir /path/to/llama.cpp --model-file /path/to/Qwen3.5-9B-Q4_K_M.gguf
+sha256sum plans/formal/plan.json
+./run_formal.sh plans/formal <that sha256> 6
+MIN_HEADROOM_MB=6144 ./run_formal.sh plans/formal <that sha256> 12
+```
+
+- `--seed 20261218` is the seed my batch used. The default seed gives a different task and trigger order.
+- `runner.py` refuses to start unless both `SENTRY_DSN` and `SENTRY_ORG` are set. Export them; a one-off `VAR=... command` prefix doesn't carry over to the next command.
+- `run_formal.sh` takes the plan folder, the sha256 of its `plan.json`, and the pair count to stop at. It won't run a plan whose hash differs from the one you pass.
+- Before each pair it waits for CPU under 25% and enough free commit memory. I ran the first six pairs with the default 8 GiB floor and the last six with 6 GiB.
 
 Tests: `python -m pytest -q tests`. Some of them start the WASI sandbox, so run `get_wasi.py` first.
 
 ## Changes from the copy that ran
 
-Same code that produced the 24 traces, with three edits for this repo: import paths flattened into one folder, `runner.py` reads the DSN from the environment instead of a local secrets file, and I dropped a backend I only used for early testing. That means `code_sha256` in a plan you generate here won't match the one in my run.
+I moved the harness and WASI runtime into this repo, changed how the runner gets its Sentry settings, and removed an unused experimental backend. I also adjusted the launcher and tests for the new layout. The published traces came from the original checkout, so a new plan here will have a different code hash.
 
 MIT licensed.

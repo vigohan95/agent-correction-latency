@@ -1,6 +1,6 @@
 """Download the WASI Python and Wasmtime that isolated.py runs fixture code in, into ./wasi.
 
-Pinned to the files the 24 published runs used; every download is checked against its sha256.
+Pinned to the files the 24 published runs used; the two archives are checked against their sha256.
 """
 import hashlib
 import io
