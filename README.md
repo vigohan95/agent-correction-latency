@@ -1,0 +1,73 @@
+# agent-correction-latency
+
+I change my mind halfway through an agent run. How long until the agent actually hears it, and how long until the code changes?
+
+This is the small coding agent I used to find out, traced with Sentry Agent Tracing. It's a Python loop on the Anthropic SDK, pointed at Qwen3.5-9B served by llama.cpp's `/v1/messages` endpoint on my CPU. It edits one file in a tiny fixture repo, runs pytest in a WASI sandbox, and a harness sends a correction ("Change of plan: sort in descending order") partway through.
+
+Two versions of the loop:
+
+- `v1-drain-between-turns` picks up a waiting correction only when it builds the next model request.
+- `v2-check-before-tool` also checks before each tool call. If a correction is waiting, the pending call gets a `cancelled` result instead of running. A tool already cleared to run still finishes.
+
+I ran 12 matched pairs (6 fixtures x 2 trigger points). In the 5 pairs where v2 cancelled a stale test, it got the correction into a request sooner in 3 and wrote the right code sooner in 2. In the six v1 runs where the correction went out during a model call, 75% of the wait was that call, and checking before tools can't touch it.
+
+## What's here
+
+```
+agent.py          the agent loop, Sentry setup, hand-written invoke_agent / execute_tool / interjection spans
+shim.py           the six fixtures, plus a scripted /v1/messages stand-in so you can run without a model
+native_usage.py   llama.cpp client: loopback only, keeps every raw response so token counts can be checked later
+isolated.py       runs model-written code in a fresh read-only WASI instance, never in the tracer process
+check_trace.py    offline checks on an exported run (span tree, token sums, correction timing)
+pairs.py          writes and audits a frozen 12-pair plan; runner.py runs it and keeps a receipt per attempt
+run_formal.sh     the driver I used: one pair at a time, waits for an idle machine, stops at the first bad pair
+get_wasi.py       fetches the WASI runtime (below)
+results/          runs-24.csv and runs-24.md, plus the local export and raw llama.cpp responses for all 24 runs
+```
+
+`results/runs-24.csv` has one row per run, 25 columns, full trace IDs and Sentry's cost estimate. Each `results/traces/*.json` is what the Sentry SDK sent for that run (same span IDs as in Sentry), and the matching `.responses.jsonl` holds llama.cpp's raw replies.
+
+## Setup
+
+Windows x64 and Python 3.11. The runs used sentry-sdk 3.1.0 and anthropic 2.20.0.
+
+```sh
+python -m pip install -r requirements.txt
+python get_wasi.py
+```
+
+`get_wasi.py` puts the sandbox in `./wasi`:
+
+- `python/` is the WASI build of CPython 3.13.17 from [brettcannon/cpython-wasi-build](https://github.com/brettcannon/cpython-wasi-build/releases/tag/v3.13.17) (`python-3.13.17-wasi_sdk-24.zip`)
+- `runtime/` is the `wasmtime==51.0.0` win_amd64 wheel from PyPI, unpacked rather than installed
+- `libs/` is pytest 8.4.2 and its pure-Python deps, loaded inside the guest
+
+Both downloads are checked against sha256. I ran it into a clean folder and the three trees hash to the same values the formal plan pinned, so this is the sandbox the 24 runs were judged in. `isolated.py` hard-codes the Windows Wasmtime DLL path and hands the worker only `SystemRoot`; on Linux or macOS you'd swap the wheel and the `DLL` constant.
+
+## Run it
+
+No model, no DSN. The scripted backend plays a fixed tool plan and only changes course once the correction is in the request:
+
+```sh
+python agent.py --backend scripted --out out/demo.json
+python check_trace.py out/demo.json
+```
+
+With a model. I used the Q4_K_M file from [unsloth/Qwen3.5-9B-GGUF](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF) (sha256 `03b74727...`) and llama.cpp build 13004:
+
+```sh
+llama-server -m Qwen3.5-9B-Q4_K_M.gguf --alias Qwen3.5-9B --host 127.0.0.1 --port 8080 -c 16384 -np 1 -t 8 --jinja
+SENTRY_DSN=... SENTRY_ORG=your-org-slug \
+  python agent.py --backend local --endpoint http://127.0.0.1:8080 --model Qwen3.5-9B \
+  --fixture sort-order --variant v2 --trigger chat --trigger-delay 0.05 --slow 0 --out out/run1.json
+```
+
+Without `SENTRY_DSN` the spans still land in the `--out` file. The formal batch was `pairs.py plan`, then `run_formal.sh`; see the docstrings.
+
+Tests: `python -m pytest -q tests`. Some of them start the WASI sandbox, so run `get_wasi.py` first.
+
+## Changes from the copy that ran
+
+Same code that produced the 24 traces, with three edits for this repo: import paths flattened into one folder, `runner.py` reads the DSN from the environment instead of a local secrets file, and I dropped a backend I only used for early testing. That means `code_sha256` in a plan you generate here won't match the one in my run.
+
+MIT licensed.
