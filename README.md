@@ -37,7 +37,7 @@ It should print `publishable=yes` and `OK`.
 
 ## Setup
 
-Windows x64, Python 3.11, and Git Bash for the shell snippets. The model server runs in its own terminal. The runs used Python 3.11.9, sentry-sdk 3.1.0, anthropic 2.20.0 and httpx2 2.13.1, all pinned in `requirements.txt`.
+Windows x64, Python 3.11, and Git Bash for the shell snippets. The model server runs in its own terminal. I ran the batch on Python 3.11.9. The package versions (sentry-sdk 3.1.0, anthropic 2.20.0, httpx2 2.13.1) are pinned in `requirements.txt`.
 
 ```sh
 python -m pip install -r requirements.txt
@@ -74,24 +74,25 @@ Without `SENTRY_DSN` the spans still land in the `--out` file.
 
 ## The formal batch
 
-Terminal one. Use the model path exactly as you'll pass it to `pairs.py`, with no spaces in it. `runner.py` compares the live `llama-server` command line to the plan as a string, so `Qwen3.5-9B-Q4_K_M.gguf` and `C:/models/Qwen3.5-9B-Q4_K_M.gguf` count as different servers even when they're the same file.
+Terminal one. Use the same absolute model path in both terminals, with forward slashes and no spaces. `runner.py` checks the command-line arguments literally, so a filename alone won't match a full path. Make sure the `llama-server` on your PATH comes from the folder you pass to `--server-dir`.
 
 ```sh
-llama-server -m C:/models/Qwen3.5-9B-Q4_K_M.gguf   --alias Qwen3.5-9B --host 127.0.0.1 --port 8080 -c 16384 -np 1 -t 8 --jinja
+llama-server -m C:/models/Qwen3.5-9B-Q4_K_M.gguf --alias Qwen3.5-9B --host 127.0.0.1 --port 8080 -c 16384 -np 1 -t 8 --jinja
 ```
 
 Terminal two, from the repo root, with your real Sentry values:
 
 ```sh
 export SENTRY_DSN=... SENTRY_ORG=your-org-slug
-python -X utf8 pairs.py plan plans/formal --model Qwen3.5-9B --seed 20261218 --server-dir C:/llama.cpp --model-file C:/models/Qwen3.5-9B-Q4_K_M.gguf
-SHA=$(sha256sum plans/formal/plan.json | cut -d' ' -f1)
+python -X utf8 pairs.py plan plans/formal --model Qwen3.5-9B --seed 20261218 --server-dir C:/llama.cpp --model-file C:/models/Qwen3.5-9B-Q4_K_M.gguf &&
+SHA=$(sha256sum plans/formal/plan.json) &&
+SHA=${SHA%% *} &&
 bash run_formal.sh plans/formal "$SHA" 6 &&
 MIN_HEADROOM_MB=6144 bash run_formal.sh plans/formal "$SHA" 12
 ```
 
 - `pairs.py plan` prints the `llama-server` arguments it pinned. If they don't match terminal one, restart the server with the printed line.
-- `--server-dir` is the folder that holds `llama-server.exe` and its DLLs. `plans/formal` must not exist yet.
+- `--server-dir` is the folder that holds `llama-server.exe` and its DLLs. `plans/formal` must not exist yet. The `&&` chain stops there if it does, so an old plan never starts.
 - `--seed 20261218` is the seed my batch used. The default seed gives a different task and trigger order.
 - `runner.py` refuses to start unless both `SENTRY_DSN` and `SENTRY_ORG` are set. Export them; a one-off `VAR=... command` prefix doesn't carry over to the next command.
 - `run_formal.sh` takes the plan folder, the sha256 of its `plan.json`, and the pair count to stop at. It checks the plan hash once at startup.

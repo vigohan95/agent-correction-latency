@@ -1,4 +1,8 @@
+import io
+import json
 import shlex
+import sys
+import urllib.request
 from pathlib import Path
 
 import pairs
@@ -7,15 +11,43 @@ import runner
 README = (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8").replace("\\\n", " ")
 
 
+def code(title):
+    text = README.split(f"\n## {title}\n", 1)[1].split("\n## ", 1)[0]
+    return [line.strip() for block in text.split("```")[1::2] for line in block.splitlines()[1:] if line.strip()]
+
+
+def servers(title):
+    return [" ".join(line.split()) for line in code(title) if line.startswith("llama-server ")]
+
+
+def test_both_sections_start_the_server():
+    assert servers("Run it")
+    assert servers("The formal batch")
+
+
 def test_readme_server_commands_pass_the_runner_check(monkeypatch):
     # runner.py compares the live llama-server command line to the plan, so the README has to spell both the same way
-    plan_cmd = shlex.split(next(line for line in README.splitlines() if "pairs.py plan" in line))
+    plan_cmd = shlex.split(next(line for line in code("The formal batch") if "pairs.py plan" in line).rstrip("&").strip())
     opt = lambda name: plan_cmd[plan_cmd.index(name) + 1]
-    plan = {"python": "0", "root": {}, "code_sha256": "", "model": opt("--model"), "manifest_sha256": "",
+    plan = {"python": sys.version.split()[0], "root": {}, "code_sha256": "", "model": opt("--model"), "manifest_sha256": "",
             "manifest": {"server_dir": opt("--server-dir"), "server_args": pairs.server_args(opt("--model"), opt("--model-file"))}}
+    monkeypatch.setattr(pairs, "pinned_root", lambda: {})
+    monkeypatch.setattr(pairs, "code_digest", lambda: "")
     monkeypatch.setattr(pairs, "manifest", lambda *a: {})
-    servers = [" ".join(line.split()) for line in README.splitlines() if line.lstrip().startswith("llama-server ")]
-    assert servers
-    for server in servers:
+    monkeypatch.setattr(pairs, "digest", lambda data: "")
+    # whatever is listening on 8080 here must not decide the result
+    reply = json.dumps({"data": [{"id": plan["model"]}]}).encode()
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: io.BytesIO(reply))
+    for server in servers("Run it") + servers("The formal batch"):
         monkeypatch.setattr(runner, "server_command_line", lambda: [server])
-        assert not [p for p in runner.preflight(plan) if "llama-server" in p], server
+        assert runner.preflight(plan) == [], server
+
+
+def test_formal_batch_never_starts_on_a_stale_plan_or_hash():
+    lines = code("The formal batch")
+    chain = lines[next(i for i, line in enumerate(lines) if "pairs.py plan" in line):]
+    assert all(line.endswith("&&") for line in chain[:-1]), chain
+    assert "SHA=$(sha256sum plans/formal/plan.json) &&" in chain
+    runs = [line for line in chain if "run_formal.sh" in line]
+    assert len(runs) == 2 and all('plans/formal "$SHA"' in line for line in runs)
+    assert not any("<" in line for line in chain)
