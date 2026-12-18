@@ -63,7 +63,8 @@ def preflight(plan):
         problems.append("dependencies, WASI files, server binaries or model file differ from the manifest")
     running = server_command_line()
     if len(running) != 1 or not running[0].endswith(" ".join(env["server_args"])):
-        problems.append("llama-server is not the single process started with the manifest arguments")
+        problems.append("llama-server is not the single process started with the manifest arguments: "
+                        + " ".join(env["server_args"]))
     try:
         with urllib.request.urlopen(pairs.ENDPOINT + "/v1/models", timeout=10) as r:
             served = [m["id"] for m in json.load(r)["data"]]

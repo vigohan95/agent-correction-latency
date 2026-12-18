@@ -292,8 +292,9 @@ def main():
         if any(line.endswith(".py") for line in git("status", "--porcelain", "--", *CODE).splitlines()):
             sys.exit("commit the harness before planning")
         head = git("rev-parse", "HEAD").strip()
-        prepare(args.folder, args.model, args.seed, commit=head,
-                env=manifest(args.model, args.server_dir, args.model_file))
+        env = manifest(args.model, args.server_dir, args.model_file)
+        prepare(args.folder, args.model, args.seed, commit=head, env=env)
+        print("llama-server " + " ".join(env["server_args"]))
         return 0
     rows = audit(args.folder)
     print(json.dumps(rows, indent=2))
