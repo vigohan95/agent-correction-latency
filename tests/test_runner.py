@@ -1,3 +1,4 @@
+import io
 import json
 import sys
 
@@ -65,11 +66,15 @@ def test_failed_attempt_leaves_both_receipts(tmp_path):
     json.dumps(records)
 
 
-def test_preflight_refuses_a_drifted_machine(tmp_path):
+def test_preflight_refuses_a_drifted_machine(tmp_path, monkeypatch):
     model_file = tmp_path / "model.gguf"
     model_file.write_bytes(b"gguf")
     plan = {"python": "0.0.0", "root": {"fixture.timeout_s": 30.0}, "code_sha256": "0" * 64, "model": "m",
             "manifest": {"server_dir": str(tmp_path), "server_args": ["-m", str(model_file)]}, "manifest_sha256": "0"}
+    # whatever is listening on 8080 here must not decide the result
+    monkeypatch.setattr(runner, "server_command_line", lambda: [])
+    reply = json.dumps({"data": [{"id": "other"}]}).encode()
+    monkeypatch.setattr(runner.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(reply))
     problems = " ".join(runner.preflight(plan))
-    for word in ("python", "runtime", "harness code", "manifest", "llama-server"):
+    for word in ("python", "runtime", "harness code", "manifest", "llama-server", "server offers ['other']"):
         assert word in problems

@@ -44,10 +44,17 @@ def test_readme_server_commands_pass_the_runner_check(monkeypatch):
 
 
 def test_formal_batch_never_starts_on_a_stale_plan_or_hash():
+    # a looser check let six broken variants through in review, including a commented-out && and a plan in another folder
     lines = code("The formal batch")
     chain = lines[next(i for i, line in enumerate(lines) if "pairs.py plan" in line):]
-    assert all(line.endswith("&&") for line in chain[:-1]), chain
-    assert "SHA=$(sha256sum plans/formal/plan.json) &&" in chain
-    runs = [line for line in chain if "run_formal.sh" in line]
-    assert len(runs) == 2 and all('plans/formal "$SHA"' in line for line in runs)
-    assert not any("<" in line for line in chain)
+    assert len(chain) == 5, chain
+    plan = shlex.split(chain[0], comments=True)
+    assert plan[:6] == ["python", "-X", "utf8", "pairs.py", "plan", "plans/formal"], chain[0]
+    assert plan[-1] == "&&" and plan.count("&&") == 1, chain[0]
+    assert not {"||", ";", "&", "|"} & set(plan) and "#" not in chain[0], chain[0]
+    assert chain[1:] == [
+        "SHA=$(sha256sum plans/formal/plan.json) &&",
+        "SHA=${SHA%% *} &&",
+        'bash run_formal.sh plans/formal "$SHA" 6 &&',
+        'MIN_HEADROOM_MB=6144 bash run_formal.sh plans/formal "$SHA" 12',
+    ]
