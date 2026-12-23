@@ -1,4 +1,6 @@
-Each row is one run. Wait starts when I send the correction and ends when my client puts it into the next request. In the wait column, the numbers in parentheses show the overlap with model and tool calls. A is the original requirement and B is the correction. Both clocks start when I send the correction. I rounded each duration separately and used the millisecond values in the CSV for paired comparisons. Trace IDs are shortened here.
+Each row is one run. Both clocks start when I send the correction. Wait ends when my client puts it into a request. Parentheses show how much of that wait I spent in model and tool calls. A is the original task and B is the correction. I rounded each duration separately. I used the CSV's millisecond values for paired differences in wait and edit time, and the chat span timestamps for model call durations. Trace IDs are shortened here.
+
+When I sent a correction, I logged just the affected call in `run_tests at correction`. In pair 6 v2, it's the middle one. All three spans said `ok`. The first test failed, the loop cancelled the second call, and the last test passed.
 
 **Correction scheduled 50 ms into a model call**
 
